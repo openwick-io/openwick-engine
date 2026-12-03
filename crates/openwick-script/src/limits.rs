@@ -2,8 +2,23 @@
 //! the process sandbox (`openwick-sandbox`) is the second and does not trust these.
 use std::time::Duration;
 
-/// Max script size (bytes).
+/// Max size of one script file (bytes).
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+/// The entry file of a project.
+pub const ENTRY_FILE: &str = "main.star";
+/// Max number of files in a project.
+pub const MAX_PROJECT_FILES: usize = 50;
+/// Max total size of all files of a project (bytes).
+pub const MAX_PROJECT_BYTES: usize = 256 * 1024;
+/// Max number of `/`-separated segments in a file path.
+pub const MAX_PATH_DEPTH: usize = 4;
+/// Max length of a file path (bytes).
+pub const MAX_PATH_BYTES: usize = 200;
+/// Max heap growth (bytes, garbage included, beyond the input series) while a *loaded* module's top level runs.
+/// Loaded modules are frozen so other files can use their values, and freezing recurses over value depth: this cap
+/// bounds how deep a frozen value can be, hence the native stack freezing needs (see docs/SANDBOX.md). Work done
+/// inside functions that `main.star` calls is not affected: it runs on main's heap.
+pub const MAX_MODULE_TOPLEVEL_BYTES: usize = 512 * 1024;
 /// Max input bars.
 pub const MAX_BARS: usize = 20_000;
 pub const MAX_PLOTS: usize = 20;

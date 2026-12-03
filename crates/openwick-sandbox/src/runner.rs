@@ -1,7 +1,7 @@
 //! The body of the `openwick-runner` binary: parse arguments, lock down, read one job, run it, print the result.
 use std::io::{Read, Write};
 
-use openwick_script::{run_in_current_thread, Limits, RunResult, ScriptError};
+use openwick_script::{run_project_in_current_thread, Limits, Project, RunResult, ScriptError};
 
 use crate::config::{LockdownConfig, LockdownReport};
 use crate::protocol::{read_frame, Job, EXIT_SETUP, MAX_JOB_BYTES};
@@ -99,7 +99,7 @@ pub fn run_main(args: &[String]) -> i32 {
         Ok(f) => f,
         Err(e) => return fail(&format!("cannot read job: {e}")),
     };
-    let job: Job = match serde_json::from_slice(&frame) {
+    let mut job: Job = match serde_json::from_slice(&frame) {
         Ok(j) => j,
         Err(e) => return fail(&format!("malformed job: {e}")),
     };
@@ -110,7 +110,11 @@ pub fn run_main(args: &[String]) -> i32 {
         return crate::selftest::run(name);
     }
 
-    let result: RunResult = run_in_current_thread(&job.source, &job.input, &args.limits);
+    let project = match job.files {
+        Some(files) => files,
+        None => Project::single(std::mem::take(&mut job.source)),
+    };
+    let result: RunResult = run_project_in_current_thread(&project, &job.input, &args.limits);
     let json = match serde_json::to_vec(&result) {
         Ok(j) => j,
         Err(_) => serde_json::to_vec(&RunResult::failed(

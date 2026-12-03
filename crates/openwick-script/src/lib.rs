@@ -3,7 +3,8 @@
 //! The Openwick script language: a sandboxed [Starlark](https://github.com/bazelbuild/starlark) dialect for
 //! trading strategies and indicators, plus the technical-analysis builtins and per-run resource limits.
 //!
-//! * No I/O of any kind: no `load()`, no files, no network, no clock, no randomness.
+//! * No I/O of any kind: no files, no network, no clock, no randomness. `load()` only reaches other files of
+//!   the same in-memory [`Project`].
 //! * Inputs are plain lists (`open high low close volume time`) plus `symbol` and `interval`.
 //! * [`run`] never panics and never returns host details: every failure lands in [`RunResult::error`].
 //!
@@ -23,6 +24,7 @@
 mod builtins;
 pub mod guard;
 pub mod limits;
+mod project;
 mod runtime;
 pub mod ta;
 pub mod test_utils;
@@ -33,9 +35,11 @@ use serde::{Deserialize, Serialize};
 
 pub use limits::Limits;
 pub use openwick_backtest::Stats;
+pub use project::{check_path, Project};
 pub use runtime::{
-    compile, compile_in_current_thread, run, run_in_current_thread, run_with_limits,
-    INTERPRETER_STACK_BYTES,
+    compile, compile_in_current_thread, compile_project, compile_project_in_current_thread, run,
+    run_in_current_thread, run_project, run_project_in_current_thread, run_project_with_limits,
+    run_with_limits, INTERPRETER_STACK_BYTES,
 };
 
 /// An OHLCV bar. `t` = open time, Unix ms.
@@ -89,6 +93,10 @@ pub struct RunInput {
 pub struct ScriptError {
     pub message: String,
     pub line: Option<usize>,
+    /// Project file the error belongs to. Only set for projects of more than one file (so single-source output
+    /// is unchanged); then always set when the error can be attributed to a file.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub file: Option<String>,
 }
 
 impl ScriptError {
@@ -96,14 +104,17 @@ impl ScriptError {
         Self {
             message: message.into(),
             line,
+            file: None,
         }
     }
 
     /// One-line form, e.g. for storing next to a script version.
     pub fn display(&self) -> String {
-        match self.line {
-            Some(l) => format!("{} (line {l})", self.message),
-            None => self.message.clone(),
+        match (&self.file, self.line) {
+            (Some(f), Some(l)) => format!("{} ({f}, line {l})", self.message),
+            (Some(f), None) => format!("{} ({f})", self.message),
+            (None, Some(l)) => format!("{} (line {l})", self.message),
+            (None, None) => self.message.clone(),
         }
     }
 }

@@ -1,12 +1,13 @@
 //! Compiling and executing a script under [`Limits`].
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 
 use openwick_backtest::{Config, Fill, Side};
 use starlark::analysis::AstModuleLint;
-use starlark::environment::{Globals, GlobalsBuilder, LibraryExtension, Module};
-use starlark::eval::Evaluator;
+use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
+use starlark::eval::{Evaluator, FileLoader};
 use starlark::syntax::{AstModule, Dialect, DialectTypes};
 use starlark::values::{Heap, Value};
 use starlark::PrintHandler;
@@ -14,17 +15,16 @@ use web_time::Instant;
 
 use crate::builtins::{push_log, register, Ctx, Outputs};
 use crate::limits::*;
-use crate::{Bar, Kind, RunInput, RunResult, ScriptError};
+use crate::project::show;
+use crate::{Bar, Kind, Project, RunInput, RunResult, ScriptError};
 
-/// The only file name a script ever has. Keeps host paths out of every diagnostic.
-const FILE_NAME: &str = "script.star";
-
-/// Standard Starlark with `load()` disabled and top-level statements and f-strings enabled.
+/// Standard Starlark with top-level statements and f-strings enabled. `load()` parses, but can only ever name
+/// another file of the project (checked before evaluation; see [`load_graph`]).
 fn dialect() -> Dialect {
     Dialect {
         enable_def: true,
         enable_lambda: true,
-        enable_load: false,
+        enable_load: true,
         enable_keyword_only_arguments: false,
         enable_positional_only_arguments: false,
         enable_types: DialectTypes::Disable,
@@ -52,10 +52,16 @@ fn clamp_message(s: &str) -> String {
     first
 }
 
-/// Converts an interpreter error into the user-facing form: friendly text for budget errors, line number from
-/// the diagnostic span, never a path or a source excerpt.
-fn script_error(e: &starlark::Error) -> ScriptError {
+/// Converts an interpreter error into the user-facing form: friendly text for budget errors, line number and
+/// file from the diagnostic span, never a host path or a source excerpt. `file` is the project path the
+/// diagnostic belongs to (`fallback` when the span names none of ours).
+fn script_error(e: &starlark::Error, project: &Project, fallback: &str) -> ScriptError {
     let line = e.span().map(|s| s.resolve_span().begin.line + 1);
+    let file = e
+        .span()
+        .map(|s| s.filename())
+        .filter(|f| project.files.contains_key(*f))
+        .unwrap_or(fallback);
     let raw = e.without_diagnostic().to_string();
     let message = if raw.contains("ticks has been exceeded") {
         "Script exceeded the step limit (too many loop iterations or function calls)".to_string()
@@ -73,57 +79,146 @@ fn script_error(e: &starlark::Error) -> ScriptError {
             .unwrap_or("Runtime error");
         clamp_message(first.trim_start_matches("error: "))
     };
-    ScriptError::new(message, line)
+    project.tag(ScriptError::new(message, line), file)
 }
 
-fn parse(source: &str) -> Result<AstModule, ScriptError> {
+fn parse(project: &Project, path: &str) -> Result<AstModule, ScriptError> {
+    let source = &project.files[path];
+    let tag = |e: ScriptError| project.tag(e, path);
     if source.len() > MAX_SOURCE_BYTES {
-        return Err(ScriptError::new(
+        return Err(tag(ScriptError::new(
             format!("Script is too large (max {} KiB)", MAX_SOURCE_BYTES / 1024),
             None,
-        ));
+        )));
     }
-    crate::guard::check(source)?;
-    AstModule::parse(FILE_NAME, source.to_owned(), &dialect()).map_err(|e| script_error(&e))
+    crate::guard::check(source).map_err(tag)?;
+    AstModule::parse(path, source.to_owned(), &dialect())
+        .map_err(|e| script_error(&e, project, path))
 }
 
-/// Syntax check without running (also rejects `load()`, oversized sources and unknown top-level names).
-pub fn compile(source: &str) -> Result<(), ScriptError> {
+/// Parses `roots` and everything they `load()`, and returns the parsed modules plus an evaluation order in which
+/// every module comes after the modules it loads (post-order, in `load` statement order).
+///
+/// This is where the project boundary is enforced: a `load()` path must be a key of the project, otherwise
+/// "unknown module". Cycles are reported with the path that closes them. Nothing is evaluated here, so module
+/// evaluation is never nested (one interpreter at a time: the call-stack limit and native stack use are those of
+/// a single-file run) and each module is evaluated at most once.
+fn load_graph(
+    project: &Project,
+    roots: &[&str],
+) -> Result<(Vec<String>, HashMap<String, AstModule>), ScriptError> {
+    struct G<'a> {
+        project: &'a Project,
+        asts: HashMap<String, AstModule>,
+        order: Vec<String>,
+        done: HashSet<String>,
+        stack: Vec<String>,
+    }
+    fn visit(g: &mut G, path: &str) -> Result<(), ScriptError> {
+        if g.done.contains(path) {
+            return Ok(());
+        }
+        let ast = parse(g.project, path)?;
+        g.stack.push(path.to_string());
+        let mut targets = Vec::new();
+        for l in ast.loads() {
+            let line = l.span.resolve_span().begin.line + 1;
+            let target = l.module_id.to_string();
+            let err = |m: String| g.project.tag(ScriptError::new(m, Some(line)), path);
+            if !g.project.files.contains_key(&target) {
+                return Err(err(format!(
+                    "load({}): unknown module (only files of this project can be loaded)",
+                    show(&target)
+                )));
+            }
+            if let Some(at) = g.stack.iter().position(|p| *p == target) {
+                let mut cycle: Vec<&str> = g.stack[at..].iter().map(|s| s.as_str()).collect();
+                cycle.push(&target);
+                return Err(err(format!("Cyclic load: {}", cycle.join(" -> "))));
+            }
+            targets.push(target);
+        }
+        g.asts.insert(path.to_string(), ast);
+        for t in targets {
+            visit(g, &t)?;
+        }
+        g.stack.pop();
+        g.done.insert(path.to_string());
+        g.order.push(path.to_string());
+        Ok(())
+    }
+    let mut g = G {
+        project,
+        asts: HashMap::new(),
+        order: Vec::new(),
+        done: HashSet::new(),
+        stack: Vec::new(),
+    };
+    for r in roots {
+        visit(&mut g, r)?;
+    }
+    Ok((g.order, g.asts))
+}
+
+fn run_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send, named: Option<&str>) -> Result<T, ()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let spawned = std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(INTERPRETER_STACK_BYTES)
-                .spawn_scoped(s, || compile_in_current_thread(source))
-                .map(|h| h.join())
-        });
-        match spawned {
-            Ok(Ok(r)) => r,
-            _ => Err(ScriptError::new("Internal engine error", None)),
-        }
+        std::thread::scope(|s| {
+            let mut b = std::thread::Builder::new().stack_size(INTERPRETER_STACK_BYTES);
+            if let Some(n) = named {
+                b = b.name(n.into());
+            }
+            b.spawn_scoped(s, f)
+                .map_err(|_| ())
+                .and_then(|h| h.join().map_err(|_| ()))
+        })
     }
     #[cfg(target_arch = "wasm32")]
     {
-        compile_in_current_thread(source)
+        let _ = named;
+        Ok(f())
     }
+}
+
+/// Syntax check without running (also rejects unknown `load()` targets, oversized sources and unknown names).
+pub fn compile(source: &str) -> Result<(), ScriptError> {
+    compile_project(&Project::single(source))
 }
 
 /// [`compile`] without spawning a thread (same stack requirements as [`run_in_current_thread`]).
 pub fn compile_in_current_thread(source: &str) -> Result<(), ScriptError> {
-    let ast = parse(source)?;
-    let names: Vec<String> = INPUT_NAMES.iter().map(|s| s.to_string()).collect();
-    let lints = ast.lint(Some(&std::collections::HashSet::from_iter(
-        globals()
-            .names()
-            .map(|n| n.as_str().to_string())
-            .chain(names),
-    )));
-    // Only unresolved names are fatal at compile time; stylistic lints are ignored.
-    if let Some(l) = lints.iter().find(|l| l.short_name == "using-undefined") {
-        return Err(ScriptError::new(
-            l.problem.clone(),
-            Some(l.location.resolve_span().begin.line + 1),
-        ));
+    compile_project_in_current_thread(&Project::single(source))
+}
+
+/// Validates every file of the project (paths, sizes, syntax, unknown names, `load()` targets and cycles),
+/// including files nothing loads.
+pub fn compile_project(project: &Project) -> Result<(), ScriptError> {
+    run_on_big_stack(|| compile_project_in_current_thread(project), None)
+        .unwrap_or_else(|_| Err(ScriptError::new("Internal engine error", None)))
+}
+
+/// [`compile_project`] without spawning a thread.
+pub fn compile_project_in_current_thread(project: &Project) -> Result<(), ScriptError> {
+    project.validate()?;
+    let roots: Vec<&str> = project.files.keys().map(|s| s.as_str()).collect();
+    let (_, asts) = load_graph(project, &roots)?;
+    let known: HashSet<String> = globals()
+        .names()
+        .map(|n| n.as_str().to_string())
+        .chain(INPUT_NAMES.iter().map(|s| s.to_string()))
+        .collect();
+    for path in &roots {
+        let lints = asts[*path].lint(Some(&known));
+        // Only unresolved names are fatal at compile time; stylistic lints are ignored.
+        if let Some(l) = lints.iter().find(|l| l.short_name == "using-undefined") {
+            return Err(project.tag(
+                ScriptError::new(
+                    l.problem.clone(),
+                    Some(l.location.resolve_span().begin.line + 1),
+                ),
+                path,
+            ));
+        }
     }
     Ok(())
 }
@@ -146,6 +241,11 @@ pub fn run(source: &str, input: &RunInput) -> RunResult {
     run_with_limits(source, input, &Limits::default())
 }
 
+/// Runs a multi-file project (entry `main.star`) with the default [`Limits`].
+pub fn run_project(project: &Project, input: &RunInput) -> RunResult {
+    run_project_with_limits(project, input, &Limits::default())
+}
+
 /// Stack size of the interpreter thread. The structural guard bounds syntax depth (see [`crate::guard`]); this
 /// gives the recursive compiler passes ample room even in unoptimised builds.
 pub const INTERPRETER_STACK_BYTES: usize = 16 * 1024 * 1024;
@@ -156,33 +256,34 @@ pub const INTERPRETER_STACK_BYTES: usize = 16 * 1024 * 1024;
 /// cannot spawn threads (the sandboxed runner after lock-down, wasm) use [`run_in_current_thread`] instead and
 /// provide the stack themselves.
 pub fn run_with_limits(source: &str, input: &RunInput, limits: &Limits) -> RunResult {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let n = input.bars.len();
-        let spawned = std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .name("openwick-script".into())
-                .stack_size(INTERPRETER_STACK_BYTES)
-                .spawn_scoped(s, || run_in_current_thread(source, input, limits))
-                .map(|h| h.join())
-        });
-        match spawned {
-            Ok(Ok(r)) => r,
-            _ => RunResult::failed(n, ScriptError::new("Internal engine error", None)),
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        run_in_current_thread(source, input, limits)
-    }
+    run_project_with_limits(&Project::single(source), input, limits)
+}
+
+/// [`run_with_limits`] for a project. Every limit applies to the run as a whole, not per file.
+pub fn run_project_with_limits(project: &Project, input: &RunInput, limits: &Limits) -> RunResult {
+    let n = input.bars.len();
+    run_on_big_stack(
+        || run_project_in_current_thread(project, input, limits),
+        Some("openwick-script"),
+    )
+    .unwrap_or_else(|_| RunResult::failed(n, ScriptError::new("Internal engine error", None)))
 }
 
 /// Like [`run_with_limits`] but never spawns a thread. The caller must make sure the current thread has at
 /// least [`INTERPRETER_STACK_BYTES`] of stack available (the runner sets `RLIMIT_STACK`).
 pub fn run_in_current_thread(source: &str, input: &RunInput, limits: &Limits) -> RunResult {
+    run_project_in_current_thread(&Project::single(source), input, limits)
+}
+
+/// [`run_project_with_limits`] without spawning a thread.
+pub fn run_project_in_current_thread(
+    project: &Project,
+    input: &RunInput,
+    limits: &Limits,
+) -> RunResult {
     let start = Instant::now();
     let n = input.bars.len();
-    let r = catch_unwind(AssertUnwindSafe(|| execute(source, input, limits, start)));
+    let r = catch_unwind(AssertUnwindSafe(|| execute(project, input, limits, start)));
     let mut result =
         r.unwrap_or_else(|_| RunResult::failed(n, ScriptError::new("Internal engine error", None)));
     if result.error.is_none() && input.kind == Kind::Strategy {
@@ -212,7 +313,113 @@ fn floats(bars: &[Bar], f: impl Fn(&Bar) -> f64) -> Vec<f64> {
     bars.iter().map(f).collect()
 }
 
-fn execute(source: &str, input: &RunInput, limits: &Limits, start: Instant) -> RunResult {
+/// Resolves `load()` for one module from the modules evaluated before it.
+struct Loader<'a>(&'a HashMap<String, FrozenModule>);
+
+impl FileLoader for Loader<'_> {
+    fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
+        // `load_graph` evaluated every module this one loads; anything else cannot get here.
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| starlark::Error::new_other(anyhow::anyhow!("unknown module")))
+    }
+}
+
+const MODULE_CAP_MESSAGE: &str =
+    "A loaded file allocated too much at its top level (max 512 KiB); \
+move heavy computation into functions that main.star calls";
+
+/// What a run has used up so far; the budgets of later modules are what is left.
+#[derive(Default)]
+struct Spent {
+    ticks: u64,
+    heap: usize,
+}
+
+struct RunEnv<'a> {
+    project: &'a Project,
+    limits: &'a Limits,
+    start: Instant,
+    ctx: &'a Ctx,
+    open: &'a [f64],
+    input: &'a RunInput,
+    handler: &'a LogHandler<'a>,
+}
+
+/// Evaluates one module into `module`, charging the shared budgets.
+fn eval_file(
+    env: &RunEnv,
+    path: &str,
+    ast: AstModule,
+    module: &Module,
+    loaded: &HashMap<String, FrozenModule>,
+    spent: &mut Spent,
+    capped: bool,
+) -> Result<(), ScriptError> {
+    let fail = |m: &str| env.project.tag(ScriptError::new(m, None), path);
+    let ticks = env.limits.max_ticks.saturating_sub(spent.ticks);
+    let mut heap_budget = env.limits.max_heap_bytes.saturating_sub(spent.heap);
+    if ticks == 0 {
+        return Err(fail(
+            "Script exceeded the step limit (too many loop iterations or function calls)",
+        ));
+    }
+    if heap_budget == 0 {
+        return Err(fail("Script exceeded the memory limit"));
+    }
+    {
+        let heap = module.heap();
+        let set = |name: &str, v: &[f64]| module.set(name, alloc_list(heap, v));
+        set("open", env.open);
+        set("high", &env.ctx.high);
+        set("low", &env.ctx.low);
+        set("close", &env.ctx.close);
+        set("volume", &env.ctx.volume);
+        set("time", &env.ctx.time);
+        module.set("symbol", heap.alloc(env.input.symbol.as_str()));
+        module.set("interval", heap.alloc(env.input.interval.as_str()));
+    }
+    // A loaded module's top level gets a small extra allowance on top of its inputs (see the constant's docs).
+    let baseline = module.heap().allocated_bytes() + module.frozen_heap().allocated_bytes();
+    let module_cap = baseline.saturating_add(MAX_MODULE_TOPLEVEL_BYTES);
+    let capped = capped && module_cap < heap_budget;
+    if capped {
+        heap_budget = module_cap;
+    }
+    let loader = Loader(loaded);
+    let mut eval = Evaluator::new(module);
+    // Starlark's copying GC recurses over value depth: a script that builds `x = [x]` 100k deep would
+    // overflow the native stack. Runs are short and the heap budget bounds garbage, so GC stays off.
+    eval.disable_gc();
+    eval.extra = Some(env.ctx);
+    eval.set_print_handler(env.handler);
+    eval.set_loader(&loader);
+    let (start, deadline) = (env.start, env.limits.wall_clock);
+    eval.set_check_cancelled(Box::new(move || start.elapsed() > deadline));
+    eval.set_max_callstack_size(env.limits.max_callstack)
+        .and_then(|_| eval.set_max_tick_count(ticks))
+        .and_then(|_| eval.set_max_heap_size(heap_budget))
+        .map_err(|_| ScriptError::new("Internal engine error", None))?;
+    let r = eval
+        .eval_module(ast, globals())
+        .map(|_| ())
+        .map_err(|e| script_error(&e, env.project, path));
+    let used = eval.heap().peak_allocated_bytes() + eval.frozen_heap().allocated_bytes();
+    let r = match r {
+        Ok(()) if capped && used > module_cap => Err(fail(MODULE_CAP_MESSAGE)),
+        Err(e) if capped && e.message == "Script exceeded the memory limit" => Err(ScriptError {
+            message: MODULE_CAP_MESSAGE.into(),
+            ..e
+        }),
+        other => other,
+    };
+    spent.ticks = spent.ticks.saturating_add(eval.get_total_tick_count());
+    spent.heap = spent.heap.saturating_add(used);
+    r
+}
+
+fn execute(project: &Project, input: &RunInput, limits: &Limits, start: Instant) -> RunResult {
     let bars = &input.bars[..];
     let n = bars.len();
     if n > MAX_BARS {
@@ -221,8 +428,11 @@ fn execute(source: &str, input: &RunInput, limits: &Limits, start: Instant) -> R
             ScriptError::new(format!("Too many bars (max {MAX_BARS})"), None),
         );
     }
-    let ast = match parse(source) {
-        Ok(a) => a,
+    if let Err(e) = project.validate() {
+        return RunResult::failed(n, e);
+    }
+    let (order, mut asts) = match load_graph(project, &[ENTRY_FILE]) {
+        Ok(g) => g,
         Err(e) => return RunResult::failed(n, e),
     };
     let params = match &input.params {
@@ -239,41 +449,47 @@ fn execute(source: &str, input: &RunInput, limits: &Limits, start: Instant) -> R
         out: RefCell::new(Outputs::default()),
     };
     let open = floats(bars, |b| b.o);
+    let handler = LogHandler(&ctx.out);
+    let env = RunEnv {
+        project,
+        limits,
+        start,
+        ctx: &ctx,
+        open: &open,
+        input,
+        handler: &handler,
+    };
 
-    let outcome: Result<(), ScriptError> = Module::with_temp_heap(|module| {
-        {
-            let heap = module.heap();
-            let set = |name: &str, v: &[f64]| module.set(name, alloc_list(heap, v));
-            set("open", &open);
-            set("high", &ctx.high);
-            set("low", &ctx.low);
-            set("close", &ctx.close);
-            set("volume", &ctx.volume);
-            set("time", &ctx.time);
-            module.set("symbol", heap.alloc(input.symbol.as_str()));
-            module.set("interval", heap.alloc(input.interval.as_str()));
+    // Modules first (dependencies before dependents), each frozen so later modules can `load()` from it; the
+    // entry file last, on a temporary heap. One interpreter at a time, one shared output collector.
+    let mut spent = Spent::default();
+    let mut loaded: HashMap<String, FrozenModule> = HashMap::new();
+    let mut outcome: Result<(), ScriptError> = Ok(());
+    for path in &order {
+        let ast = asts.remove(path).expect("parsed by load_graph");
+        if path == ENTRY_FILE {
+            outcome = Module::with_temp_heap(|module| {
+                eval_file(&env, path, ast, &module, &loaded, &mut spent, false)
+            });
+            break;
         }
-        let handler = LogHandler(&ctx.out);
-        let mut eval = Evaluator::new(&module);
-        // Starlark's copying GC recurses over value depth: a script that builds `x = [x]` 100k deep would
-        // overflow the native stack. Runs are short and the heap budget bounds garbage, so GC stays off.
-        eval.disable_gc();
-        eval.extra = Some(&ctx);
-        eval.set_print_handler(&handler);
-        let deadline = limits.wall_clock;
-        eval.set_check_cancelled(Box::new(move || start.elapsed() > deadline));
-        let setup = eval
-            .set_max_callstack_size(limits.max_callstack)
-            .and_then(|_| eval.set_max_tick_count(limits.max_ticks))
-            .and_then(|_| eval.set_max_heap_size(limits.max_heap_bytes));
-        match setup {
-            Err(_) => Err(ScriptError::new("Internal engine error", None)),
-            Ok(()) => eval
-                .eval_module(ast, globals())
-                .map(|_| ())
-                .map_err(|e| script_error(&e)),
+        let r = Module::with_temp_heap(|module| {
+            eval_file(&env, path, ast, &module, &loaded, &mut spent, true).and_then(|_| {
+                module
+                    .freeze()
+                    .map_err(|_| project.tag(ScriptError::new("Internal engine error", None), path))
+            })
+        });
+        match r {
+            Ok(f) => {
+                loaded.insert(path.clone(), f);
+            }
+            Err(e) => {
+                outcome = Err(e);
+                break;
+            }
         }
-    });
+    }
 
     let out = ctx.out.take();
     let mut result = RunResult {

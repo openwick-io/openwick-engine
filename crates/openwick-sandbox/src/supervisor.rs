@@ -173,6 +173,15 @@ impl Supervisor {
             .ok_or_else(|| std::io::Error::other("runner did not report a lock-down"))
     }
 
+    /// Runs a multi-file project (entry `main.star`); shorthand for `run(&Job::project(..))`.
+    pub async fn run_project(
+        &self,
+        files: openwick_script::Project,
+        input: openwick_script::RunInput,
+    ) -> RunResult {
+        self.run(&Job::project(files, input)).await
+    }
+
     /// Runs `job`. Always returns a `RunResult`: runner crashes, kills and limit hits become a generic error
     /// (`"Script exceeded its time limit"`, `"Script exceeded its memory limit"`, `"Script was terminated"`).
     pub async fn run(&self, job: &Job) -> RunResult {

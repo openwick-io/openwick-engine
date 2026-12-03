@@ -448,3 +448,154 @@ async fn host_file_descriptors_are_not_inherited() {
         "{out} {r:?} (host fd {fd})"
     );
 }
+
+fn three_file_project() -> openwick_script::Project {
+    openwick_script::Project::from_files([
+        (
+            "main.star",
+            "load('lib/signals.star', 'cross')\nload('lib/filters.star', fast='ema_fast')\n\
+             f = fast(close, 8)\ns = ema(close, 21)\nplot('f', f)\nplot('s', s)\ncross(f, s)\nprint('main done')\n",
+        ),
+        (
+            "lib/signals.star",
+            "load('lib/filters.star', 'ema_fast')\nprint('signals loaded')\n\
+             def cross(a, b):\n    up = crossover(a, b)\n    for i in range(len(a)):\n        if up[i]:\n            signal(i, 'buy', note='x')\n",
+        ),
+        (
+            "lib/filters.star",
+            "print('filters loaded')\ndef ema_fast(s, n):\n    return ema(s, n)\n",
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn multi_file_projects_run_under_full_lockdown_and_match_in_process_results() {
+    let s = supervisor(|c| c.require_landlock = true);
+    let p = three_file_project();
+    let inp = input(Kind::Strategy, 1500);
+    let mut remote = s.run_project(p.clone(), inp.clone()).await;
+    let mut local = openwick_script::run_project(&p, &inp);
+    assert!(remote.error.is_none(), "{:?}", remote.error);
+    assert_eq!(
+        remote.logs,
+        ["filters loaded", "signals loaded", "main done"]
+    );
+    assert_eq!(remote.plots.len(), 2);
+    assert!(!remote.signals.is_empty());
+    remote.duration_ms = 0;
+    local.duration_ms = 0;
+    // (`index` is not serialised, so compare the wire form)
+    assert_eq!(
+        serde_json::to_value(&local).unwrap(),
+        serde_json::to_value(&remote).unwrap()
+    );
+    // also through the lower-level Job API
+    let again = s.run(&Job::project(p, inp)).await;
+    assert_eq!(again.logs, remote.logs);
+}
+
+#[tokio::test]
+async fn project_errors_name_the_file_and_nothing_else_leaks() {
+    use openwick_script::Project;
+    let s = supervisor(|_| {});
+    let run = |files: Vec<(&'static str, &'static str)>| {
+        s.run_project(Project::from_files(files), input(Kind::Strategy, 50))
+    };
+    let e = run(vec![
+        ("main.star", "load('lib/a.star', 'f')\n"),
+        ("lib/a.star", "x = 1\n\nfail('inside lib')\nf = 1\n"),
+    ])
+    .await
+    .error
+    .unwrap();
+    assert_eq!(e.file.as_deref(), Some("lib/a.star"));
+    assert_eq!(e.line, Some(3));
+    assert!(e.message.contains("inside lib"));
+
+    // the runner has no file system to load from: every escape attempt is an unknown module
+    for path in [
+        "../etc/passwd",
+        "/etc/passwd",
+        "lib/A.star",
+        "lib\\\\a.star",
+        "main.star ",
+    ] {
+        let main: &'static str = Box::leak(format!("load('{path}', 'x')\n").into_boxed_str());
+        let e = run(vec![("main.star", main), ("lib/a.star", "x = 1")])
+            .await
+            .error
+            .unwrap();
+        assert!(
+            e.message.contains("unknown module"),
+            "{path}: {}",
+            e.message
+        );
+        assert!(
+            !e.message.contains("passwd") || e.message.contains("etc/passwd\""),
+            "{}",
+            e.message
+        );
+    }
+
+    let e = run(vec![
+        ("main.star", "load('a.star', 'x')\n"),
+        ("a.star", "load('main.star', 'x')\nx = 1\n"),
+    ])
+    .await
+    .error
+    .unwrap();
+    assert_eq!(e.message, "Cyclic load: main.star -> a.star -> main.star");
+}
+
+#[tokio::test]
+async fn job_files_win_over_source_and_source_may_be_omitted() {
+    let s = supervisor(|_| {});
+    let inp = input(Kind::Indicator, 20);
+    // raw JSON, `source` absent
+    let j: Job = serde_json::from_value(serde_json::json!({
+        "files": {"main.star": "print('from files')"},
+        "input": inp,
+    }))
+    .unwrap();
+    assert_eq!(s.run(&j).await.logs, ["from files"]);
+    // `source` present as well: ignored
+    let j: Job = serde_json::from_value(serde_json::json!({
+        "source": "print('from source')",
+        "files": {"main.star": "print('from files')"},
+        "input": inp,
+    }))
+    .unwrap();
+    assert_eq!(s.run(&j).await.logs, ["from files"]);
+    // no `files`: single source as before
+    let j: Job =
+        serde_json::from_value(serde_json::json!({"source": "print('src')", "input": inp}))
+            .unwrap();
+    assert_eq!(s.run(&j).await.logs, ["src"]);
+    // invalid projects are rejected inside the runner
+    let many: std::collections::BTreeMap<String, String> = (0..51)
+        .map(|i| {
+            (
+                if i == 0 {
+                    "main.star".to_string()
+                } else {
+                    format!("f{i}.star")
+                },
+                "x = 1".to_string(),
+            )
+        })
+        .collect();
+    let r = s
+        .run_project(openwick_script::Project { files: many }, inp.clone())
+        .await;
+    assert!(r.error.unwrap().message.contains("Too many files"));
+    let r = s
+        .run_project(
+            openwick_script::Project::from_files([
+                ("main.star", "x = 1"),
+                ("../evil.star", "x = 1"),
+            ]),
+            inp,
+        )
+        .await;
+    assert!(r.error.unwrap().message.contains("Invalid file path"));
+}

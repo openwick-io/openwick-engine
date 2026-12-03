@@ -61,9 +61,20 @@ export interface Stats {
 
 export interface ScriptError {
   message: string;
-  /** 1-based script line, when known. */
+  /** 1-based line in `file` (or in the script), when known. */
   line: number | null;
+  /** Project file the error belongs to, e.g. `"lib/signals.star"`. Only present for projects of more than one
+   * file (single-source runs and one-file projects never have it). */
+  file?: string;
 }
+
+/**
+ * A multi-file project: relative path -> source. Entry file: `main.star` (required).
+ * Paths match `[a-z0-9_-]+(/[a-z0-9_-]+)*\.star` (lowercase, at most 4 segments); at most 50 files, 64 KiB each,
+ * 256 KiB in total. Files `load()` each other by project-root-relative path; nothing outside the project can be
+ * loaded.
+ */
+export type ProjectFiles = Record<string, string>;
 
 export interface RunResult {
   bars: number;
@@ -89,6 +100,12 @@ export interface Engine {
   compile(source: string): CompileResult;
   /** Run a script over `input.bars`. Never throws for script problems: see `RunResult.error`. */
   run(source: string, input: RunInput): RunResult;
+  /** Validate every file of a project (paths, sizes, syntax, `load()` targets, cycles) without running it. */
+  compileProject(files: ProjectFiles): CompileResult;
+  /** Run a multi-file project. Never throws for script problems: see `RunResult.error` (with `error.file`). */
+  runProject(files: ProjectFiles, input: RunInput): RunResult;
+  /** Like `runProject` but with raw JSON on both sides. */
+  runProjectJson(filesJson: string, inputJson: string): string;
   /** Like `run` but with raw JSON on both sides (no (de)serialisation in the wrapper). */
   runJson(source: string, inputJson: string): string;
 }

@@ -10,6 +10,7 @@ Python you can read it. This page lists everything a script can use.
 - [Series helpers](#series-helpers)
 - [Scalar helpers](#scalar-helpers)
 - [Outputs: `plot`, `hline`, `signal`, `print`](#outputs)
+- [Projects and multiple files](#projects-and-multiple-files)
 - [Results and backtest statistics](#results-and-backtest-statistics)
 - [Errors](#errors)
 - [Limits](#limits)
@@ -55,7 +56,7 @@ Standard Starlark with these settings:
 | top-level `for` / `if` statements | available (a script is a plain list of statements) |
 | f-strings `f"{x}"` (a plain identifier inside the braces) | available |
 | `while` loops | **do not exist**. Use `for i in range(...)`. |
-| `load(...)` / imports | **do not exist**. There is no module system. |
+| `load(...)` | only to other files of the same project, see [Projects and multiple files](#projects-and-multiple-files). A single script has no other files, so `load` fails. |
 | `eval`, `exec`, file, network, clock, random, environment access | **do not exist** |
 | recursion | allowed by Starlark itself but bounded by a call depth of 50 |
 | `**` operator, `set`, `struct`, `sum`, `map`, `filter`, `isinstance` | not available |
@@ -296,6 +297,143 @@ Appends a line to `RunResult.logs` (at most 100 lines of 500 characters; extra o
 print("last close", close[len(close) - 1])
 ```
 
+## Projects and multiple files
+
+A strategy or indicator can be split over several files. A **project** is a set of files, each a relative path
+plus its source; the entry file is always `main.star`. A script that is a single piece of source is simply the
+project `{ "main.star": source }`, so everything above works unchanged.
+
+### Files and paths
+
+- Paths match `[a-z0-9_-]+(/[a-z0-9_-]+)*\.star`: lowercase letters, digits, `_` and `-`, folders separated by `/`,
+  always ending in `.star`. No `..`, no leading `/`, no `\`, no uppercase. At most 4 path segments
+  (`a/b/c/d.star`) and 200 bytes per path.
+- At most **50 files**, **64 KiB per file**, **256 KiB in total**. `main.star` must exist.
+- A project lives entirely in memory. There is no file system behind `load()`.
+
+### `load`
+
+Standard Starlark syntax, including aliases:
+
+```python
+load("lib/indicators.star", "my_ema", fast_ema="ema_fast")   # my_ema, and ema_fast under the name fast_ema
+```
+
+- The path is **relative to the project root**, in every file. `lib/a.star` that wants `lib/b.star` writes
+  `load("lib/b.star", ...)`, not `load("b.star", ...)`.
+- Only files of the project can be loaded. Anything else (`../x.star`, `/etc/passwd`, `LIB/a.star`, a typo, a
+  file that is not in the project) fails with `load("..."): unknown module (only files of this project can be
+  loaded)`.
+- Cycles are an error that names the cycle: `Cyclic load: a.star -> b.star -> a.star`. `main.star` loading
+  itself (or being loaded by another file) is a cycle.
+- Each module is evaluated **at most once** per run, no matter how many files load it. Its top-level statements
+  (including `print`) run once, before the first file that loads it continues. Modules are evaluated dependencies
+  first, in the order the `load` statements appear; files that nothing loads are not run.
+- Loaded modules see the same builtins and inputs as `main.star` (`open high low close volume time symbol interval
+  param` ...). They may call `plot`, `hline`, `signal` and `print`; there is one shared output collector, so
+  everything lands in the same result in evaluation order.
+- Only public names (not starting with `_`) can be loaded. A loaded name is not re-exported: `load` it from the file
+  that defines it.
+- After a module has been loaded its values are frozen: the importing file cannot mutate a list that a module
+  exported.
+
+### Limits apply to the whole run
+
+Step budget, wall clock, heap budget, `range()` cap, syntactic nesting (per file), output caps and log caps are
+shared by all files: ten files do not get ten times the budget. The call depth limit of 50 applies to one chain of
+calls, wherever the functions are defined.
+
+One extra rule for loaded files: because a module's values are frozen after its top level has run, the **top level
+of a loaded file may allocate at most 512 KiB** (beyond the input series, garbage included). That is plenty for
+function definitions and constant tables. Put real computation inside functions that `main.star` calls: those run
+on `main.star`'s heap and are not subject to this cap. Exceeding it fails with `A loaded file allocated too much at
+its top level (max 512 KiB); move heavy computation into functions that main.star calls`. `main.star` itself has no
+such cap.
+
+### Errors
+
+When a project has more than one file, an error carries the file it belongs to:
+
+```json
+{ "message": "Floor division by zero: 1 // 0", "line": 4, "file": "lib/filters.star" }
+```
+
+`file` is set for every error that can be attributed to a file (syntax errors, runtime errors, `unknown module`,
+cycles, limits hit while a file ran) and is **omitted** when the project is a single file, so the output of
+single-source runs is byte-for-byte what it always was. Errors about the project as a whole (`Too many files`,
+`Project is too large`, `Invalid file path`, missing `main.star`) have no file. `line` is a line of `file`. For
+`unknown module` and cycles, `file`/`line` point at the offending `load` statement.
+
+One quirk: a call to a tiny one-expression function defined in another file (`def f(x): return x // 0`) may be
+reported at the call site rather than inside the function.
+
+Compiling a project (`compileProject` / `compile_project`) checks **every** file, including ones nothing loads:
+paths, sizes, syntax, undefined names, unknown `load` targets and cycles.
+
+### Example project
+
+`main.star`:
+
+```python
+# kind: strategy
+# A multi-file strategy: main.star wires two small libraries together.
+load("lib/filters.star", "trend_up", fast="ema_fast")
+load("lib/signals.star", "cross_signals")
+
+fast_line = fast(close, param("fast", 12))
+slow_line = ema(close, param("slow", 26))
+
+plot("Fast EMA", fast_line, color="#4f8cff")
+plot("Slow EMA", slow_line, color="#f5a524")
+
+cross_signals(fast_line, slow_line, trend_up(close, 100))
+print("bars:", len(close))
+```
+
+`lib/filters.star`:
+
+```python
+# Filters shared by strategies. Importing this file does no heavy work at the top level.
+
+def ema_fast(series, n):
+    return ema(series, n)
+
+def trend_up(series, n):
+    # One bool per bar: is the price above its n-bar average? (False during warm-up.)
+    avg = sma(series, n)
+    return [(not is_nan(avg[i])) and series[i] > avg[i] for i in range(len(series))]
+```
+
+`lib/signals.star`:
+
+```python
+# Turns two lines and a filter into buy/close signals.
+load("lib/filters.star", "trend_up")
+
+def cross_signals(fast_line, slow_line, allowed):
+    up = crossover(fast_line, slow_line)
+    down = crossunder(fast_line, slow_line)
+    for i in range(len(fast_line)):
+        if up[i] and allowed[i]:
+            signal(i, "buy", note="fast crossed above slow")
+        elif down[i]:
+            signal(i, "close", note="fast crossed below slow")
+
+def default_filter(series):
+    return trend_up(series, 100)
+```
+
+The files are in [`example-projects/trend-filter`](../example-projects/trend-filter) and are run by the test
+suite.
+
+### Running a project
+
+| Where | Call |
+|---|---|
+| Rust | `openwick_script::run_project(&Project, &RunInput) -> RunResult`, `compile_project(&Project)`; `Project { files: BTreeMap<String, String> }` (JSON: a plain object of path to source), `Project::single(source)`; `run_project_with_limits`, `run_project_in_current_thread` |
+| Sandboxed runner | job JSON `{"files": {"main.star": "...", ...}, "input": {...}}`; `Supervisor::run_project(files, input)` or `Supervisor::run(&Job::project(files, input))`. When `files` is present, `source` is ignored (and may be omitted). |
+| wasm / JS | `engine.runProject(files, input)`, `engine.compileProject(files)`, `engine.runProjectJson(filesJson, inputJson)` |
+
 ## Results and backtest statistics
 
 A run returns a `RunResult`:
@@ -324,13 +462,15 @@ money (`null` without trades), `net_return_pct` includes an open position marked
 
 ## Errors
 
-Compile errors, runtime errors and limit violations come back as `error: {message, line}`; the run's plots, hlines
+Compile errors, runtime errors and limit violations come back as `error: {message, line}` (plus `file` in
+multi-file projects, see [Projects and multiple files](#projects-and-multiple-files)); the run's plots, hlines
 and signals are discarded, its `logs` are kept. Messages contain the script line and never any host path.
 
 | Situation | Message (example) |
 |---|---|
 | syntax | `Parse error: ...` |
-| `load` | `` `load` is not allowed in this dialect `` |
+| `load` of a file that is not in the project | `load("x.star"): unknown module (only files of this project can be loaded)` |
+| `load` cycle | `Cyclic load: a.star -> b.star -> a.star` |
 | undefined name | `` Variable `fsat` not found, did you mean `fast`? `` |
 | bad argument | `sma: n must be a whole number between 1 and 5000` |
 | step budget | `Script exceeded the step limit (too many loop iterations or function calls)` |
@@ -346,7 +486,9 @@ When run through the sandbox supervisor the process-level failures read `Script 
 
 | Limit | Value |
 |---|---|
-| Script size | 64 KiB |
+| Script size (per file) | 64 KiB |
+| Project | 50 files, 256 KiB in total, paths of at most 4 segments |
+| Top level of a loaded file | 512 KiB of allocation |
 | Input bars | 20,000 |
 | Steps ("ticks": one function call or loop iteration) | 10,000,000 |
 | Wall-clock time | 2 s (checked every 1000 steps) |

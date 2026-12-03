@@ -115,3 +115,69 @@ test("params are honoured", async () => {
   const b = engine.run(source, { bars: bars(500), kind: "strategy" });
   assert.notDeepEqual(a.signals, b.signals);
 });
+
+const projectUrl = (rel) => new URL(`../../../example-projects/trend-filter/${rel}`, import.meta.url);
+
+test("runs the example multi-file project", async () => {
+  const engine = await loadEngine();
+  const files = {};
+  for (const rel of ["main.star", "lib/signals.star", "lib/filters.star"]) {
+    files[rel] = await readFile(projectUrl(rel), "utf8");
+  }
+  assert.deepEqual(engine.compileProject(files), { ok: true });
+  const r = engine.runProject(files, { bars: bars(1000), symbol: "BTCUSDT", interval: "1h", kind: "strategy" });
+  assert.equal(r.error, undefined, JSON.stringify(r.error));
+  assert.equal(r.plots.length, 2);
+  assert.ok(r.signals.length > 0);
+  assert.deepEqual(r.logs, ["bars: 1000"]);
+  assert.equal(typeof r.stats.net_return_pct, "number");
+  // a one-file project is exactly the single-source API
+  const src = "plot('x', sma(close, 3))";
+  const a = engine.run(src, { bars: bars(50) });
+  const b = engine.runProject({ "main.star": src }, { bars: bars(50) });
+  a.duration_ms = b.duration_ms = 0;
+  assert.deepEqual(a, b);
+});
+
+test("project errors carry the failing file and line", async () => {
+  const engine = await loadEngine();
+  const files = {
+    "main.star": "load('lib/a.star', 'f')\nf()",
+    "lib/a.star": "def f():\n    x = 1\n    fail('deep')\n",
+  };
+  const r = engine.runProject(files, { bars: bars(10) });
+  assert.equal(r.error.file, "lib/a.star");
+  assert.equal(r.error.line, 3);
+  assert.match(r.error.message, /deep/);
+  assert.equal(engine.run("fail('x')", { bars: bars(5) }).error.file, undefined);
+});
+
+test("project sandbox rules hold in wasm: confined load, cycles, limits", async () => {
+  const engine = await loadEngine();
+  const run = (files) => engine.runProject(files, { bars: bars(5) });
+  for (const p of ["../x.star", "/etc/passwd", "LIB/a.star", "lib\\a.star", "lib/a.star "]) {
+    const e = run({ "main.star": `load(${JSON.stringify(p)}, 'x')`, "lib/a.star": "x = 1" }).error;
+    assert.match(e.message, /unknown module/, p);
+    assert.equal(e.file, "main.star");
+  }
+  assert.equal(
+    run({ "main.star": "load('a.star', 'x')", "a.star": "load('main.star', 'x')\nx = 1" }).error.message,
+    "Cyclic load: main.star -> a.star -> main.star",
+  );
+  const many = { "main.star": "x = 1" };
+  for (let i = 0; i < 50; i++) many[`f${i}.star`] = "x = 1";
+  assert.match(run(many).error.message, /Too many files/);
+  assert.match(run({ "main.star": "x = 1", "../evil.star": "" }).error.message, /Invalid file path/);
+  assert.match(run({ "lib/a.star": "x = 1" }).error.message, /main\.star/);
+  const c = engine.compileProject({ "main.star": "x = 1", "lib/bad.star": "y = (" });
+  assert.equal(c.ok, false);
+  assert.equal(c.error.file, "lib/bad.star");
+  // a module whose top level builds an absurdly deep value must not blow the (wasm) stack
+  const deep = engine.runProject(
+    { "main.star": "load('a.star', 'x')", "a.star": "x = []\nfor i in range(1000000):\n    x = (x,)\n" },
+    { bars: bars(5) },
+  );
+  assert.match(deep.error.message, /top level/);
+  const bad = JSON.parse(engine.runProjectJson("[1]", "{}"));
+  assert.match(bad.error.message, /Invalid project/);
+});

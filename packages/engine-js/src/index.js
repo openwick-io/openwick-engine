@@ -1,5 +1,12 @@
 // @openwick/engine: thin wrapper around the wasm-bindgen output (JSON in, JSON out).
-import init, { initSync, run as wasmRun, compile as wasmCompile, version as wasmVersion } from "../wasm/openwick_engine.js";
+import init, {
+  initSync,
+  run as wasmRun,
+  compile as wasmCompile,
+  runProject as wasmRunProject,
+  compileProject as wasmCompileProject,
+  version as wasmVersion,
+} from "../wasm/openwick_engine.js";
 
 let ready = null;
 
@@ -42,6 +49,15 @@ function makeEngine() {
     },
     runJson(source, inputJson) {
       return wasmRun(source, inputJson);
+    },
+    compileProject(files) {
+      return JSON.parse(wasmCompileProject(JSON.stringify(files)));
+    },
+    runProject(files, input) {
+      return JSON.parse(wasmRunProject(JSON.stringify(files), JSON.stringify(input)));
+    },
+    runProjectJson(filesJson, inputJson) {
+      return wasmRunProject(filesJson, inputJson);
     },
   };
 }

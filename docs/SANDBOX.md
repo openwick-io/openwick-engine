@@ -5,7 +5,7 @@ defend against, which layer stops what, and what is explicitly *not* guaranteed.
 
 ## Threat model
 
-**Attacker:** a creator who can publish any script text (up to 64 KiB) and choose its behaviour at run time. They
+**Attacker:** a creator who can publish any script text (up to 64 KiB per file, 256 KiB in a project of up to 50 files) and choose its behaviour at run time. They
 cannot choose the host's configuration, the runner binary or the market data.
 
 **Goals we defend:**
@@ -32,8 +32,24 @@ request volume (rate-limit upstream). Use the optional hardening below to shrink
 Starlark was designed for untrusted configuration code: it has no I/O, no clock, no randomness and no global
 mutable state by design. On top of that:
 
-- the dialect disables `load()`; there is no module loader at all, so a script can only see the builtins listed in
+- `load()` is confined to the **in-memory project**: a project is a map of validated paths
+  (`[a-z0-9_-]+(/[a-z0-9_-]+)*.star`, at most 4 segments, <= 50 files, 64 KiB per file, 256 KiB total) to sources,
+  and a `load()` string is only ever used as a key into that map. There is no loader callback, no file system, no
+  path resolution or normalisation: `../x`, `/etc/passwd`, `LIB/a.star` or a backslash path are simply "unknown
+  module". Cycles are rejected before anything runs. A script can only see the builtins listed in
   `docs/LANGUAGE.md`; `while` does not parse;
+- **multi-file runs are not nested**: the `load` graph is resolved and parsed up front (guard, parser and all other
+  checks run per file, each file under the same limits), then modules are evaluated one at a time, dependencies
+  first, each at most once, so only one interpreter is ever active and the call-depth limit and native stack use of
+  a single-file run still hold. Step budget, heap budget and wall clock are **shared by the whole run** (a module
+  gets what earlier modules left over; the wall clock is one deadline); outputs go to one collector with the usual
+  caps;
+- **loaded modules are frozen**, and Starlark's freeze recurses over value depth (a module that builds `x = [x]`
+  a million times and then gets frozen would overflow the native stack: measured, it does). The top level of a
+  loaded file therefore may allocate at most 512 KiB (`MAX_MODULE_TOPLEVEL_BYTES`), which bounds the depth of any
+  frozen value to a few tens of thousands of levels, far below the stack in every host (8 MiB wasm, 16 MiB
+  interpreter thread). `main.star` is never frozen and not capped; functions called from `main.star` allocate on its
+  heap;
 - the global environment is built from the standard Starlark builtins plus ours. No `json`, `struct`,
   `sleep`, `exit`, debugging or reflection helpers are registered;
 - **step budget**: the interpreter counts "ticks" (one function call or one loop back-edge) and aborts at 10M;
@@ -53,7 +69,8 @@ mutable state by design. On top of that:
 - source <= 64 KiB, bars <= 20,000, outputs capped (20 plots, 10 hlines, 5000 signals, 100 log lines of 500 chars);
   plot colors must be hex colors; names and notes are truncated;
 - the interpreter runs on a dedicated thread with a 16 MiB stack (native) and every public entry point is wrapped
-  in `catch_unwind`; errors carry a line number and the fixed file name `script.star`, never a host path.
+  in `catch_unwind`; errors carry a line number and, for multi-file projects, the project-relative path of the file (a validated
+  `[a-z0-9_-/]` path chosen by the creator), never a host path.
 
 ### Known limits of layer 1
 
@@ -74,6 +91,11 @@ sandboxed runner.** In the browser the same limits protect the user's own tab on
 
 `openwick-runner` reads ONE job (length-prefixed JSON, at most 8 MiB) from stdin, runs it, writes the `RunResult`
 JSON to stdout and exits. It locks itself down **before** it reads or parses the job:
+The job is `{"source": "...", "input": {...}}` for a single script or `{"files": {"main.star": "...", ...},
+"input": {...}}` for a multi-file project. When `files` is present `source` is ignored (it may be omitted): the
+runner never tries to reconcile the two. The project is validated and `load()` resolved **inside the runner, after
+lock-down**, from the job's in-memory map; the locked-down runner has no way to read any other file anyway
+(Landlock denies all, seccomp denies `open*`).
 
 1. close every inherited file descriptor above 2; `prctl(PR_SET_NO_NEW_PRIVS)`; resource limits:
 
@@ -175,6 +197,7 @@ These are cheap and independent of the code in this repository:
 | `seccomp_alone_kills_forbidden_syscalls` | with Landlock off, seccomp alone kills |
 | `rlimits_alone_block_process_creation` | `RLIMIT_NPROC=0` makes `fork` fail with EAGAIN |
 | `environment_is_cleared_and_cwd_is_empty` | zero environment variables, empty working directory |
+| `multi_file_projects_run_under_full_lockdown_...`, `project_errors_name_the_file...`, `job_files_win_over_source...` | a 3-file project runs under full lock-down with results identical to in-process; escape paths are "unknown module"; `files` beats `source`; invalid projects are refused in the runner |
 | `host_file_descriptors_are_not_inherited` | an inheritable host fd is closed in the runner |
 | `wall_clock_timeout_kills_the_runner` | the supervisor kills a runner that outlives the timeout |
 | `cpu_limit_stops_a_cpu_hog...` | `RLIMIT_CPU` ends the process with `SIGXCPU` |

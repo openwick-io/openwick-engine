@@ -17,6 +17,8 @@ high severity:
 - any way to defeat a layer of the sandbox: Landlock rules, the seccomp allowlist, rlimits, the supervisor's caps and
   timeouts, the runner's lock-down ordering;
 - a script that crashes, hangs or exhausts a **supervisor** (not just its own runner process);
+- any way for `load()` to reach anything other than a file of the in-memory project, or for a multi-file project to
+  exceed the limits a single script has (budgets are shared by the whole run);
 - leaking host details (paths, internals) through `RunResult.error`;
 - a change in `RunResult` JSON or limits that weakens the above.
 

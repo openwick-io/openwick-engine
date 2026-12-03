@@ -7,7 +7,7 @@
 //!   supervisor; never forwarded to users.
 use std::io::{self, Read, Write};
 
-use openwick_script::RunInput;
+use openwick_script::{Project, RunInput};
 use serde::{Deserialize, Serialize};
 
 /// Largest accepted job frame.
@@ -19,9 +19,16 @@ pub const EXIT_OOM: i32 = 75;
 pub const EXIT_SETUP: i32 = 70;
 
 /// What the runner executes.
+///
+/// Either a single `source`, or a multi-file project in `files` (a JSON object of path -> source, entry
+/// `main.star`). When `files` is present it wins and `source` is ignored (it may be omitted); the runner does not
+/// try to reconcile the two. A job without `files` runs as the one-file project `{"main.star": source}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Project>,
     pub input: RunInput,
     /// Test-only: an operation to attempt instead of running the script (feature `sandbox-selftest`).
     #[cfg(feature = "sandbox-selftest")]
@@ -33,6 +40,18 @@ impl Job {
     pub fn new(source: impl Into<String>, input: RunInput) -> Self {
         Self {
             source: source.into(),
+            files: None,
+            input,
+            #[cfg(feature = "sandbox-selftest")]
+            selftest: None,
+        }
+    }
+
+    /// A job that runs a multi-file project.
+    pub fn project(files: Project, input: RunInput) -> Self {
+        Self {
+            source: String::new(),
+            files: Some(files),
             input,
             #[cfg(feature = "sandbox-selftest")]
             selftest: None,
