@@ -104,20 +104,43 @@ pub struct Supervisor {
     counters: Counters,
 }
 
-impl Supervisor {
-    pub fn new(cfg: SupervisorConfig) -> std::io::Result<Self> {
+/// Creates a fresh, private (0700 from the start) empty directory used as the runners' cwd. The name combines the
+/// pid, a process-wide counter and the clock, and creation retries on collision, so concurrent `Supervisor::new`
+/// calls can never share or fail on a directory.
+fn create_private_dir() -> std::io::Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..16 {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("openwick-sandbox-{}-{nanos}", std::process::id()));
-        std::fs::create_dir(&dir)?;
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "openwick-sandbox-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
         }
+        match b.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique sandbox directory",
+    ))
+}
+
+impl Supervisor {
+    pub fn new(cfg: SupervisorConfig) -> std::io::Result<Self> {
+        let dir = create_private_dir()?;
         Ok(Self {
             permits: Semaphore::new(cfg.max_concurrency.max(1)),
             cfg,
@@ -328,5 +351,31 @@ fn exit_info(s: &std::process::ExitStatus) -> ExitInfo {
     ExitInfo {
         code: s.code(),
         signal: None,
+    }
+}
+
+#[cfg(test)]
+mod dir_tests {
+    #[test]
+    fn concurrent_private_dirs_are_unique() {
+        let dirs: Vec<_> = (0..32)
+            .map(|_| std::thread::spawn(super::create_private_dir))
+            .map(|h| h.join().unwrap().unwrap())
+            .collect();
+        let mut uniq = dirs.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), dirs.len());
+        for d in &dirs {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(d).unwrap().permissions().mode() & 0o777,
+                    0o700
+                );
+            }
+            std::fs::remove_dir(d).unwrap();
+        }
     }
 }
