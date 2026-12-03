@@ -13,10 +13,10 @@
     },
     "./wasm/*": "./wasm/*"
   },
-  "files": ["src", "wasm/openwick_engine.js", "wasm/openwick_engine_bg.wasm", "wasm/openwick_engine.d.ts", "wasm/openwick_engine_bg.wasm.d.ts"],
+  "files": ["src", "scripts", "wasm/openwick_engine.js", "wasm/openwick_engine_bg.wasm", "wasm/openwick_engine.d.ts", "wasm/openwick_engine_bg.wasm.d.ts"],
   "sideEffects": false,
   "scripts": {
-    "build": "wasm-pack build ../../crates/openwick-engine-wasm --release --target web --out-dir ../../packages/engine-js/wasm --out-name openwick_engine && node -e \"require('fs').rmSync('wasm/.gitignore',{force:true});require('fs').rmSync('wasm/package.json',{force:true})\"",
+    "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "repository": { "type": "git", "url": "https://github.com/openwick/openwick-engine" },

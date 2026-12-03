@@ -20,4 +20,4 @@ wasm-bindgen = "0.2"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O3"]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]
