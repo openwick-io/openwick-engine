@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/openwick-script", "crates/openwick-backtest", "crates/openwick-sandbox", "crates/openwick-engine-wasm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/openwick/openwick-engine"
+rust-version = "1.82"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "unwind"

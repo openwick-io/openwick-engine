@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+/packages/engine-js/pkg
+/packages/engine-js/node_modules
+/packages/engine-js/wasm
+*.log
