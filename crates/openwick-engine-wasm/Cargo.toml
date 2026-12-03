@@ -1,5 +1,23 @@
 [package]
 name = "openwick-engine-wasm"
+description = "WebAssembly bindings for the Openwick script engine: run(source, inputJson) -> resultJson"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openwick-script = { path = "../openwick-script", version = "0.1.0" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+wasm-bindgen = "0.2"
+
+# A transitive dependency of starlark (quickcheck -> rand) links getrandom; wasm32-unknown-unknown needs its JS
+# backend to compile. The engine itself never asks for randomness.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O3"]

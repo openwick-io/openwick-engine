@@ -1,0 +1,24 @@
+{
+  "name": "@openwick/engine",
+  "version": "0.1.0",
+  "description": "The Openwick script engine (Starlark strategies and indicators, sandboxed, with a backtester) compiled to WebAssembly",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./wasm/*": "./wasm/*"
+  },
+  "files": ["src", "wasm/openwick_engine.js", "wasm/openwick_engine_bg.wasm", "wasm/openwick_engine.d.ts", "wasm/openwick_engine_bg.wasm.d.ts"],
+  "sideEffects": false,
+  "scripts": {
+    "build": "wasm-pack build ../../crates/openwick-engine-wasm --release --target web --out-dir ../../packages/engine-js/wasm --out-name openwick_engine && node -e \"require('fs').rmSync('wasm/.gitignore',{force:true});require('fs').rmSync('wasm/package.json',{force:true})\"",
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": { "type": "git", "url": "https://github.com/openwick/openwick-engine" },
+  "keywords": ["trading", "backtest", "starlark", "wasm", "indicators"]
+}
