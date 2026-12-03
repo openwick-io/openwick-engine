@@ -1,5 +1,37 @@
 [package]
 name = "openwick-sandbox"
+description = "Hardened worker process (openwick-runner) and supervisor API for running untrusted Openwick scripts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "openwick_sandbox"
+
+[[bin]]
+name = "openwick-runner"
+path = "src/bin/openwick-runner.rs"
+
+[features]
+default = []
+# TEST ONLY. Adds a runner mode that, after lock-down, tries forbidden operations (open, socket, fork, execve...)
+# so the integration tests can prove they are denied. Never enable in a release build.
+sandbox-selftest = []
+
+[dependencies]
+openwick-script = { path = "../openwick-script", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+libc = "0.2"
+tokio = { version = "1", features = ["process", "io-util", "time", "sync", "rt", "macros"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+seccompiler = "0.5"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
+# Self dev-dependency: enables the test-only `sandbox-selftest` runner mode when building this crate's tests
+# (so `cargo test --workspace` exercises the lock-down proofs) without ever enabling it for normal builds.
+openwick-sandbox = { path = ".", features = ["sandbox-selftest"] }

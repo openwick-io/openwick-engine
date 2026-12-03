@@ -12,6 +12,6 @@ anyhow = "1"
 allocative = "0.3"
 dupe = "0.9"
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 web-time = "1"
 openwick-backtest = { path = "../openwick-backtest", version = "0.1.0" }
