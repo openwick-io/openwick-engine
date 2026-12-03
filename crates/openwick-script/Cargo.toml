@@ -1,0 +1,17 @@
+[package]
+name = "openwick-script"
+description = "Starlark dialect, builtins and resource limits for Openwick strategies and indicators"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+starlark = "0.14"
+anyhow = "1"
+allocative = "0.3"
+dupe = "0.9"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+web-time = "1"
+openwick-backtest = { path = "../openwick-backtest", version = "0.1.0" }
