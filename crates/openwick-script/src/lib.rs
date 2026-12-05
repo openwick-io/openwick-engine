@@ -26,6 +26,7 @@ pub mod guard;
 pub mod limits;
 mod project;
 mod runtime;
+pub mod simulate;
 pub mod ta;
 pub mod test_utils;
 
