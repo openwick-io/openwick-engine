@@ -8,6 +8,12 @@
 //! reproduces the original zero-cost model exactly, and `fee_pct` / `slippage_pct` are honoured today.
 use serde::{Deserialize, Serialize};
 
+pub mod hash;
+pub mod metrics;
+pub mod report;
+pub mod robustness;
+pub mod sim;
+
 /// Direction of a strategy signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
