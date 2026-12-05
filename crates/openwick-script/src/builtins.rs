@@ -481,8 +481,14 @@ pub(crate) fn register(b: &mut GlobalsBuilder) {
             return Ok(v.as_bool().map(Value::new_bool).unwrap_or(default));
         }
         if default.unpack_i32().is_some() {
+            // JSON `3.0` (what a JS or Rust client may send for a whole number) counts as the integer 3.
             return Ok(v
                 .as_i64()
+                .or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.fract() == 0.0 && f.abs() <= i32::MAX as f64)
+                        .map(|f| f as i64)
+                })
                 .and_then(|i| i32::try_from(i).ok())
                 .map(|i| eval.heap().alloc(i))
                 .unwrap_or(default));
