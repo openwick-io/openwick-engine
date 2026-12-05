@@ -132,6 +132,19 @@ fn step_budget_is_deterministic_and_reported() {
 }
 
 #[test]
+fn step_budget_error_names_the_line() {
+    let lim = Limits {
+        max_ticks: 5_000,
+        ..Limits::default()
+    };
+    let src = "x = 0\nfor i in range(1000000):\n    for j in range(1000000):\n        x = x + 1\nplot(\"x\", close)";
+    let r = run_with_limits(src, &input(Kind::Indicator, 10), &lim);
+    let e = r.error.unwrap();
+    assert!(e.message.contains("step limit"), "{}", e.message);
+    assert!(matches!(e.line, Some(2..=4)), "line: {:?}", e.line);
+}
+
+#[test]
 fn wall_clock_budget_stops_a_slow_script() {
     let lim = Limits {
         max_ticks: u64::MAX / 2,

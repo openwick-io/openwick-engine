@@ -1,13 +1,15 @@
 //! Compiling and executing a script under [`Limits`].
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use openwick_backtest::{Config, Fill, Side};
 use starlark::analysis::AstModuleLint;
+use starlark::codemap::FileSpanRef;
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
-use starlark::eval::{Evaluator, FileLoader};
+use starlark::eval::{BeforeStmtFunc, BeforeStmtFuncDyn, Evaluator, FileLoader};
 use starlark::syntax::{AstModule, Dialect, DialectTypes};
 use starlark::values::{Heap, Value};
 use starlark::PrintHandler;
@@ -45,6 +47,22 @@ fn globals() -> &'static Globals {
         register(&mut b);
         b.build()
     })
+}
+
+/// Remembers the line of the statement being executed. Starlark's step-limit error carries no span of its own
+/// (it is raised between statements), so this is what lets us say where the budget ran out.
+struct LineTracker(Rc<Cell<usize>>);
+
+impl<'e> BeforeStmtFuncDyn<'e> for LineTracker {
+    fn call<'v>(
+        &mut self,
+        span: FileSpanRef,
+        _continued: bool,
+        _eval: &mut Evaluator<'v, '_, 'e>,
+    ) -> starlark::Result<()> {
+        self.0.set(span.resolve_span().begin.line + 1);
+        Ok(())
+    }
 }
 
 fn clamp_message(s: &str) -> String {
@@ -345,6 +363,8 @@ struct RunEnv<'a> {
     open: &'a [f64],
     input: &'a RunInput,
     handler: &'a LogHandler<'a>,
+    /// Set on the diagnostic replay of a run that hit the step limit: records the executing line.
+    track: Option<Rc<Cell<usize>>>,
 }
 
 /// Evaluates one module into `module`, charging the shared budgets.
@@ -401,6 +421,9 @@ fn eval_file(
         .and_then(|_| eval.set_max_tick_count(ticks))
         .and_then(|_| eval.set_max_heap_size(heap_budget))
         .map_err(|_| ScriptError::new("Internal engine error", None))?;
+    if let Some(t) = &env.track {
+        eval.before_stmt_for_dap(BeforeStmtFunc::from_dyn(Box::new(LineTracker(t.clone()))));
+    }
     let r = eval
         .eval_module(ast, globals())
         .map(|_| ())
@@ -419,22 +442,20 @@ fn eval_file(
     r
 }
 
-fn execute(project: &Project, input: &RunInput, limits: &Limits, start: Instant) -> RunResult {
+/// Ticks used by the diagnostic replay that locates a step-limit error.
+const REPLAY_TICKS: u64 = 1_000_000;
+
+/// Evaluates the project in dependency order and returns the collected outputs with the outcome.
+fn evaluate(
+    project: &Project,
+    input: &RunInput,
+    limits: &Limits,
+    start: Instant,
+    order: &[String],
+    mut asts: HashMap<String, AstModule>,
+    track: Option<Rc<Cell<usize>>>,
+) -> (Outputs, Result<(), ScriptError>) {
     let bars = &input.bars[..];
-    let n = bars.len();
-    if n > MAX_BARS {
-        return RunResult::failed(
-            n,
-            ScriptError::new(format!("Too many bars (max {MAX_BARS})"), None),
-        );
-    }
-    if let Err(e) = project.validate() {
-        return RunResult::failed(n, e);
-    }
-    let (order, mut asts) = match load_graph(project, &[ENTRY_FILE]) {
-        Ok(g) => g,
-        Err(e) => return RunResult::failed(n, e),
-    };
     let params = match &input.params {
         serde_json::Value::Object(m) => m.clone(),
         _ => Default::default(),
@@ -458,6 +479,7 @@ fn execute(project: &Project, input: &RunInput, limits: &Limits, start: Instant)
         open: &open,
         input,
         handler: &handler,
+        track,
     };
 
     // Modules first (dependencies before dependents), each frozen so later modules can `load()` from it; the
@@ -465,7 +487,7 @@ fn execute(project: &Project, input: &RunInput, limits: &Limits, start: Instant)
     let mut spent = Spent::default();
     let mut loaded: HashMap<String, FrozenModule> = HashMap::new();
     let mut outcome: Result<(), ScriptError> = Ok(());
-    for path in &order {
+    for path in order {
         let ast = asts.remove(path).expect("parsed by load_graph");
         if path == ENTRY_FILE {
             outcome = Module::with_temp_heap(|module| {
@@ -491,7 +513,49 @@ fn execute(project: &Project, input: &RunInput, limits: &Limits, start: Instant)
         }
     }
 
-    let out = ctx.out.take();
+    (ctx.out.take(), outcome)
+}
+
+fn execute(project: &Project, input: &RunInput, limits: &Limits, start: Instant) -> RunResult {
+    let bars = &input.bars[..];
+    let n = bars.len();
+    if n > MAX_BARS {
+        return RunResult::failed(
+            n,
+            ScriptError::new(format!("Too many bars (max {MAX_BARS})"), None),
+        );
+    }
+    if let Err(e) = project.validate() {
+        return RunResult::failed(n, e);
+    }
+    let (order, asts) = match load_graph(project, &[ENTRY_FILE]) {
+        Ok(g) => g,
+        Err(e) => return RunResult::failed(n, e),
+    };
+    let (out, mut outcome) = evaluate(project, input, limits, start, &order, asts, None);
+    if matches!(&outcome, Err(e) if e.line.is_none() && e.message.contains("step limit")) {
+        // The interpreter's step-limit error has no position. Replay with a statement hook (too slow to leave
+        // on for normal runs) and a smaller budget, and take the line that was executing when it ran out.
+        let probe = Limits {
+            max_ticks: limits.max_ticks.min(REPLAY_TICKS),
+            ..*limits
+        };
+        if let Ok((order, asts)) = load_graph(project, &[ENTRY_FILE]) {
+            let track = Rc::new(Cell::new(0));
+            let _ = evaluate(
+                project,
+                input,
+                &probe,
+                Instant::now(),
+                &order,
+                asts,
+                Some(track.clone()),
+            );
+            if let (Err(e), line @ 1..) = (&mut outcome, track.get()) {
+                e.line = Some(line);
+            }
+        }
+    }
     let mut result = RunResult {
         bars: n,
         duration_ms: 0,
