@@ -12,8 +12,11 @@ use openwick_backtest::Side;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    run_project_with_limits, Bar, Kind, Limits, Project, RunInput, RunResult, ScriptError,
+    run_project_in_current_thread, run_project_with_limits, Bar, Kind, Limits, Project, RunInput,
+    RunResult, ScriptError,
 };
+
+type Runner<'a> = &'a dyn Fn(&RunInput) -> RunResult;
 
 fn default_max_cells() -> usize {
     2000
@@ -104,7 +107,21 @@ pub fn simulate_project(
     settings: &Settings,
     funding: Option<&[FundingPoint]>,
 ) -> Result<(RunResult, SimResult), ScriptError> {
-    let result = run_project_with_limits(project, input, limits);
+    simulate_with(
+        &|i| run_project_with_limits(project, i, limits),
+        input,
+        settings,
+        funding,
+    )
+}
+
+fn simulate_with(
+    runner: Runner,
+    input: &RunInput,
+    settings: &Settings,
+    funding: Option<&[FundingPoint]>,
+) -> Result<(RunResult, SimResult), ScriptError> {
+    let result = runner(input);
     if let Some(e) = &result.error {
         return Err(e.clone());
     }
@@ -137,12 +154,42 @@ pub fn run_report(
     req: &ReportRequest,
     limits: &Limits,
 ) -> Result<Report, ScriptError> {
+    report_with(
+        &|i| run_project_with_limits(project, i, limits),
+        project,
+        input,
+        req,
+    )
+}
+
+/// [`run_report`] without spawning threads (wasm, or a host that already sized the stack; see
+/// [`crate::INTERPRETER_STACK_BYTES`]).
+pub fn run_report_in_current_thread(
+    project: &Project,
+    input: &RunInput,
+    req: &ReportRequest,
+    limits: &Limits,
+) -> Result<Report, ScriptError> {
+    report_with(
+        &|i| run_project_in_current_thread(project, i, limits),
+        project,
+        input,
+        req,
+    )
+}
+
+fn report_with(
+    runner: Runner,
+    project: &Project,
+    input: &RunInput,
+    req: &ReportRequest,
+) -> Result<Report, ScriptError> {
     let cfg = req.metrics.unwrap_or_default();
     let funding = req.funding.as_deref();
     let bars = sim_bars(&input.bars);
     let mut base = input.clone();
     base.kind = Kind::Strategy;
-    let (result, full) = simulate_project(project, &base, limits, &req.settings, funding)?;
+    let (result, full) = simulate_with(runner, &base, &req.settings, funding)?;
     let signals = signals_from(&result);
     let objective_window = match &req.oos {
         Some(o) => split_index(bars.len(), o.split_pct).map_err(sim_err)?,
@@ -164,7 +211,7 @@ pub fn run_report(
                     params: serde_json::Value::Object(params),
                     ..base.clone()
                 };
-                let r = run_project_with_limits(project, &cell_input, limits);
+                let r = runner(&cell_input);
                 if let Some(e) = r.error {
                     return Err(e);
                 }

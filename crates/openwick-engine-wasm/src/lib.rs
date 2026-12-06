@@ -8,6 +8,10 @@
 //! * `runProject(filesJson, inputJson) -> resultJson` and `compileProject(filesJson) -> resultJson`: the same for
 //!   a multi-file project, where `filesJson` is a JSON object `{"main.star": "...", "lib/x.star": "..."}`. Errors
 //!   additionally carry `file` (the failing project file) when the project has more than one file.
+//! * `runReport(filesJson, inputJson, requestJson) -> resultJson`: the full backtest pipeline (simulator, metrics,
+//!   optional sweep / out-of-sample / Monte Carlo) for a strategy project. `requestJson` is a
+//!   `openwick_script::simulate::ReportRequest`; the result is `{"ok":true,"report":Report}` or
+//!   `{"ok":false,"error":{message,line,file?}}`.
 //! * `version() -> string`.
 //!
 //! Failures (bad JSON, script errors, limits) are reported inside the result JSON, never thrown.
@@ -54,6 +58,33 @@ pub fn run_project_json(files_json: &str, input_json: &str) -> String {
         ),
     };
     result_json(&result)
+}
+
+/// Pure-Rust entry point behind [`run_report`].
+pub fn run_report_json(files_json: &str, input_json: &str, request_json: &str) -> String {
+    let fail = |m: &str| {
+        serde_json::json!({"ok": false, "error": {"message": m, "line": null}}).to_string()
+    };
+    let Ok(project) = serde_json::from_str::<Project>(files_json) else {
+        return fail("Invalid project (expected a JSON object of file path to source)");
+    };
+    let Ok(mut input) = serde_json::from_str::<RunInput>(input_json) else {
+        return fail("Invalid run input (expected a RunInput JSON object)");
+    };
+    let Ok(req) = serde_json::from_str::<openwick_script::simulate::ReportRequest>(request_json)
+    else {
+        return fail("Invalid report request (expected a ReportRequest JSON object)");
+    };
+    input.kind = openwick_script::Kind::Strategy;
+    match openwick_script::simulate::run_report_in_current_thread(
+        &project,
+        &input,
+        &req,
+        &Limits::default(),
+    ) {
+        Ok(report) => serde_json::json!({"ok": true, "report": report}).to_string(),
+        Err(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+    }
 }
 
 /// Pure-Rust entry point behind [`compile_project`].
@@ -103,6 +134,11 @@ pub fn compile_project(files_json: &str) -> String {
     compile_project_json(files_json)
 }
 
+#[wasm_bindgen(js_name = runReport)]
+pub fn run_report(files_json: &str, input_json: &str, request_json: &str) -> String {
+    run_report_json(files_json, input_json, request_json)
+}
+
 /// Version of the engine.
 #[wasm_bindgen]
 pub fn version() -> String {
@@ -123,6 +159,32 @@ mod tests {
         assert!(bad.error.unwrap().message.contains("Invalid run input"));
         assert_eq!(compile_json("x = 1"), r#"{"ok":true}"#);
         assert!(compile_json("x = (").contains(r#""ok":false"#));
+    }
+
+    #[test]
+    fn report_json_in_json_out() {
+        let bars: Vec<_> = (0..60)
+            .map(|i| {
+                let c = 100.0 + 10.0 * ((i as f64) / 5.0).sin();
+                format!(
+                    r#"{{"t":{},"o":{c},"h":{},"l":{},"c":{c},"v":1}}"#,
+                    i * 3_600_000,
+                    c + 1.0,
+                    c - 1.0
+                )
+            })
+            .collect();
+        let input = format!(r#"{{"bars":[{}]}}"#, bars.join(","));
+        let files = r#"{"main.star":"f = ema(close, 3)\ns = ema(close, 8)\nfor i in range(len(close)):\n    if crossover(f, s, i):\n        signal(i, 'buy')\n    if crossunder(f, s, i):\n        signal(i, 'close')"}"#;
+        let req = r#"{"settings":{"initial_capital":1000,"sizing":{"mode":"all_in"},"allow_short":false,"leverage":1,"fees":{"maker_pct":0.1,"taker_pct":0.1},"slippage_pct":0.1}}"#;
+        let v: serde_json::Value =
+            serde_json::from_str(&run_report_json(files, &input, req)).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["report"]["manifest"]["verified_scope"], "computation");
+        assert_eq!(v["report"]["equity"]["t"].as_array().unwrap().len(), 60);
+        let bad: serde_json::Value =
+            serde_json::from_str(&run_report_json(files, &input, "{}")).unwrap();
+        assert_eq!(bad["ok"], false);
     }
 
     #[test]
