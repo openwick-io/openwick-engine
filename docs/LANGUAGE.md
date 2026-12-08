@@ -423,7 +423,7 @@ def default_filter(series):
     return trend_up(series, 100)
 ```
 
-The files are in [`example-projects/trend-filter`](../example-projects/trend-filter) and are run by the test
+The files are in [`examples/projects/trend-filter`](../examples/projects/trend-filter) and are run by the test
 suite.
 
 ### Running a project

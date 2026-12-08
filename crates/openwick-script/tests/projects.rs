@@ -583,10 +583,10 @@ fn project_json_is_a_plain_map() {
     assert_eq!(back, p);
 }
 
-/// The project shipped in `example-projects/trend-filter` (the one documented in docs/LANGUAGE.md).
+/// The project shipped in `examples/projects/trend-filter` (the one documented in docs/LANGUAGE.md).
 pub fn example_project() -> Project {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../example-projects/trend-filter");
+        .join("../../examples/projects/trend-filter");
     let mut files = std::collections::BTreeMap::new();
     for rel in ["main.star", "lib/signals.star", "lib/filters.star"] {
         files.insert(

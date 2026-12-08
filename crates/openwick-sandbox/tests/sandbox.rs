@@ -74,6 +74,9 @@ async fn normal_jobs_succeed_after_lockdown_and_match_in_process_results() {
     let mut n = 0;
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
+        if p.extension().is_none_or(|x| x != "star") {
+            continue; // subdirectories such as examples/projects
+        }
         let src = std::fs::read_to_string(&p).unwrap();
         let kind = if src.starts_with("# kind: strategy") {
             Kind::Strategy
