@@ -116,7 +116,7 @@ test("params are honoured", async () => {
   assert.notDeepEqual(a.signals, b.signals);
 });
 
-const projectUrl = (rel) => new URL(`../../../example-projects/trend-filter/${rel}`, import.meta.url);
+const projectUrl = (rel) => new URL(`../../../examples/projects/trend-filter/${rel}`, import.meta.url);
 
 test("runs the example multi-file project", async () => {
   const engine = await loadEngine();
