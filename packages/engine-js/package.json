@@ -19,6 +19,6 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs"
   },
-  "repository": { "type": "git", "url": "https://github.com/openwick/openwick-engine" },
+  "repository": { "type": "git", "url": "https://github.com/openwick-io/openwick-engine" },
   "keywords": ["trading", "backtest", "starlark", "wasm", "indicators"]
 }

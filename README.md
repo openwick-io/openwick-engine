@@ -1,25 +1,67 @@
-# openwick-engine
+<div align="center">
 
-The script language, secure sandbox and backtester behind [Openwick](https://openwick.io), a trading platform.
-Apache-2.0.
+# Openwick Engine
 
-Creators write **strategies** and **indicators** in [Starlark](https://github.com/bazelbuild/starlark) (Python
-syntax). The same engine runs
+**A sandboxed Starlark scripting language and backtester for trading strategies and indicators.**<br>
+One Rust codebase that runs on servers inside a hardened worker process and in the browser through WebAssembly.
 
-- on Openwick's servers, inside a hardened worker process, executing untrusted creator code for paying subscribers;
-- in the browser via WebAssembly, so anyone can backtest locally in the open-source Openwick app.
+[![CI](https://github.com/openwick-io/openwick-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/openwick-io/openwick-engine/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/openwick-io/openwick-engine?display_name=tag&sort=semver)](https://github.com/openwick-io/openwick-engine/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Rust 1.82+](https://img.shields.io/badge/rust-1.82%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![Node 22](https://img.shields.io/badge/node-22-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org)
 
-| Crate / package | What it is |
-|---|---|
-| `crates/openwick-script` | the language: Starlark dialect, builtins, resource limits, `run(source, input) -> RunResult` and `run_project(&Project, input)` for multi-file projects. No I/O. |
-| `crates/openwick-backtest` | equity curve and statistics (long/flat model; fees and slippage configurable) |
-| `crates/openwick-sandbox` | `openwick-runner` (locked-down worker process) and the async `Supervisor` hosts use to drive it |
-| `crates/openwick-engine-wasm` | wasm-bindgen bindings: `run`, `compile`, `runProject(filesJson, inputJson)`, `compileProject(filesJson)` (JSON in, JSON out) |
-| `packages/engine-js` | npm package `@openwick/engine`: the wasm build, TypeScript types and a tiny loader |
-| `examples/*.star` | 24 ready-made strategies and indicators |
-| `example-projects/trend-filter` | a three-file project (`main.star` + `lib/*.star`) |
+</div>
 
-## Language tour
+The engine behind [Openwick](https://openwick.io). Creators write **strategies** and **indicators** in
+[Starlark](https://github.com/bazelbuild/starlark) (Python syntax). The engine runs them over a window of bars,
+collects plots, signals and statistics, and can backtest the resulting signals. Because scripts are untrusted code,
+security is the first requirement: the language has no I/O, and a Linux worker process adds a second, OS-level layer.
+
+## Features
+
+- **A small, deterministic language.** Starlark with technical-analysis builtins (`sma`, `ema`, `rsi`, `atr`, `macd`,
+  `bbands`, `crossover` and more), `param()` for tunable inputs, and `plot`, `hline` and `signal` for output. There is
+  no `while`, file, network, clock or randomness.
+- **Multi-file projects.** Up to 50 files with `load()`, confined to the in-memory project; errors name the failing
+  file.
+- **Resource limits.** Step budget, heap budget, call depth, wall clock, nesting and output caps, shared by the whole
+  run.
+- **Two-layer sandbox.** Interpreter limits plus a worker process with `no_new_privs`, rlimits, a deny-all Landlock
+  ruleset and a seccomp allowlist, driven by an async `Supervisor`.
+- **Backtester.** Long/flat statistics with configurable fees and slippage, and an event-driven simulator with
+  shorts, sizing, leverage, liquidation and funding, metrics, out-of-sample split, parameter sweep and seeded Monte
+  Carlo, with a hashed run manifest.
+- **Runs in the browser.** wasm-bindgen bindings and the npm package `@openwick/engine` with TypeScript types.
+- **24 example scripts** and a three-file example project.
+
+## Install
+
+The crates are not published to crates.io; use the repository directly. You need a Rust toolchain
+(1.82 or newer).
+
+```sh
+git clone https://github.com/openwick-io/openwick-engine
+cd openwick-engine
+cargo build --release -p openwick-sandbox     # produces target/release/openwick-runner
+```
+
+As a Rust dependency:
+
+```toml
+[dependencies]
+openwick-script = { git = "https://github.com/openwick-io/openwick-engine" }
+```
+
+The JavaScript package is built from source (needs Node 22, `wasm-pack` and the `wasm32-unknown-unknown` target):
+
+```sh
+cd packages/engine-js && npm run build && npm test
+```
+
+## Quick start
+
+A strategy script (`examples/ema_cross.star`-style):
 
 ```python
 # kind: strategy
@@ -36,31 +78,7 @@ plot("Fast", fast, color="#4f8cff")
 plot("Slow", slow, color="#f5a524")
 ```
 
-Inputs are the globals `open high low close volume time` (lists of float, `time` = Unix ms), `symbol` and
-`interval`. Builtins: `sma ema wma rma rsi stdev highest lowest change roc tr atr vwap obv macd bbands crossover
-crossunder add sub mul div nz nan is_nan param`, plus `plot`, `hline`, `signal` and `print`. There is no `while`
-and no file, network, clock or randomness. Full reference with examples: [docs/LANGUAGE.md](docs/LANGUAGE.md).
-
-### Projects (several files)
-
-A strategy can be split over up to 50 files (`main.star` is the entry). `load()` takes project-root-relative paths
-and can only reach files of the same in-memory project; cycles are errors; every module runs once; all limits are
-shared by the whole run; errors name the failing `file`. See
-[Projects and multiple files](docs/LANGUAGE.md#projects-and-multiple-files).
-
-```python
-# main.star
-load("lib/signals.star", "cross_signals", fast="ema_fast")
-```
-
-## Quick start
-
-```sh
-cargo test --workspace                      # everything: language, sandbox, 24 examples
-cargo build --release -p openwick-sandbox   # target/release/openwick-runner
-```
-
-### Embedding the language (Rust)
+Run it from Rust:
 
 ```rust
 use openwick_script::{run, test_utils, Kind, RunInput};
@@ -74,69 +92,66 @@ let input = RunInput {
 };
 let result = run(&std::fs::read_to_string("examples/ema_cross.star")?, &input);
 println!("{} signals, stats: {:?}", result.signals.len(), result.stats);
-
-// several files: a map of relative path -> source, entry `main.star`
-use openwick_script::{run_project, Project};
-let project = Project::from_files([
-    ("main.star", "load('lib/x.star', 'f')\nplot('f', f(close))"),
-    ("lib/x.star", "def f(s):\n    return sma(s, 5)"),
-]);
-let result = run_project(&project, &input);   // result.error.file names the failing file
 ```
 
-`run` never panics and never returns host details; every failure is in `result.error`. This is layer 1 only
-(see below): **do not run untrusted scripts in your server process with it**.
-
-### Running untrusted code (Rust, Linux)
-
-```rust
-use openwick_sandbox::{Job, Supervisor, SupervisorConfig};
-
-let mut cfg = SupervisorConfig::new("/usr/local/bin/openwick-runner");
-cfg.max_concurrency = 8;
-cfg.timeout = std::time::Duration::from_secs(10);
-cfg.memory_limit = 512 * 1024 * 1024;
-let supervisor = Supervisor::new(cfg)?;
-assert!(supervisor.probe().await?.is_full());       // refuse to serve without full lock-down
-let result = supervisor.run(&Job::new(source, input)).await;   // always a RunResult
-let result = supervisor.run_project(project, input).await;      // multi-file: job JSON {"files": {...}, "input": ...}
-```
-
-### In the browser or Node
-
-```sh
-cd packages/engine-js && npm run build   # needs wasm-pack and the wasm32-unknown-unknown target
-npm test
-```
+Or from JavaScript:
 
 ```js
 import { loadEngine } from "@openwick/engine";
 const engine = await loadEngine();
 const result = engine.run(source, { bars, symbol: "BTCUSDT", interval: "1h", kind: "strategy" });
-// several files: { path: source }, entry "main.star"
-const r2 = engine.runProject({ "main.star": main, "lib/signals.star": lib }, { bars, kind: "strategy" });
-if (r2.error) console.log(r2.error.file, r2.error.line, r2.error.message);
 ```
 
-## Security model, in short
+`run` never panics and never returns host details; every failure is in `result.error`. It is layer 1 only: **do not
+run untrusted scripts in your server process with it**, use `openwick-sandbox`. Multi-file projects, the sandboxed
+`Supervisor` and more JavaScript are covered in [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
-Security is the first requirement: no creator may run malicious code on our servers. Two independent layers
-(details and threat model in [docs/SANDBOX.md](docs/SANDBOX.md), reporting in [SECURITY.md](SECURITY.md)):
+## Documentation
 
-1. **A language with no dangerous capabilities.** Starlark has no I/O; `load()` is confined to the in-memory
-   project, `while` is removed, we cap
-   `range()`, bound syntactic nesting, and enforce a step budget, heap budget, call depth, wall clock and output caps
-   inside the interpreter.
-2. **An OS-level sandboxed worker process.** `openwick-runner` sets `no_new_privs` and rlimits (address space,
-   CPU, files, processes, file size), applies a deny-all **Landlock** ruleset and a **seccomp-bpf** allowlist of about
-   ten syscalls (everything else kills the process) before it even reads the job. The `Supervisor` adds a cleared
-   environment, empty working directory, timeout kill, concurrency limit and output caps, and maps every crash to a
-   generic error.
+| Document | Contents |
+|---|---|
+| [docs/LANGUAGE.md](docs/LANGUAGE.md) | Language reference: inputs, builtins, outputs, projects, results, errors, limits |
+| [docs/EMBEDDING.md](docs/EMBEDDING.md) | Using the engine from Rust, the sandbox supervisor and JavaScript |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crates, packages and the security model in short |
+| [docs/SANDBOX.md](docs/SANDBOX.md) | Full threat model and every sandbox layer |
+| [docs/RELEASING.md](docs/RELEASING.md) | How releases are made |
 
-The interpreter layer cannot bound a single huge native allocation or native recursion over runtime data;
-the process layer exists for exactly that. The Linux sandbox is mandatory for servers: off Linux the runner refuses
-to run without `--insecure-dev`.
+## Repository layout
 
-## Layout, contributing, license
+| Path | Contents |
+|---|---|
+| `crates/openwick-script` | The language, builtins, limits, `run` and `run_project` |
+| `crates/openwick-backtest` | Equity curve, statistics, simulator, metrics, robustness, report |
+| `crates/openwick-sandbox` | `openwick-runner` worker process and the async `Supervisor` |
+| `crates/openwick-engine-wasm` | wasm-bindgen bindings (JSON in, JSON out) |
+| `packages/engine-js` | npm package `@openwick/engine` |
+| `examples/` | 24 `.star` strategies and indicators; `examples/projects/trend-filter` is a multi-file project |
+| `docs/` | Language reference, architecture, sandbox, embedding, releasing |
+| `scripts/` | Release helper scripts |
+| `.github/workflows/` | CI and release workflows |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [Apache License 2.0](LICENSE).
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace        # language, backtester, sandbox (needs seccomp; Landlock recommended), 24 examples
+cargo audit
+```
+
+WebAssembly package (needs `rustup target add wasm32-unknown-unknown` and `wasm-pack`):
+
+```sh
+cd packages/engine-js && npm run build && npm test
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines. Release history is in [CHANGELOG.md](CHANGELOG.md).
+
+## Security
+
+Report vulnerabilities privately to security@openwick.io; see [SECURITY.md](SECURITY.md). The threat model is in
+[docs/SANDBOX.md](docs/SANDBOX.md).
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

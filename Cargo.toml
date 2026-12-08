@@ -6,7 +6,7 @@ members = ["crates/openwick-script", "crates/openwick-backtest", "crates/openwic
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/openwick/openwick-engine"
+repository = "https://github.com/openwick-io/openwick-engine"
 rust-version = "1.82"
 
 [profile.release]
