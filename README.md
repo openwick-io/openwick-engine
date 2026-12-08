@@ -8,8 +8,6 @@ One Rust codebase that runs on servers inside a hardened worker process and in t
 [![CI](https://github.com/openwick-io/openwick-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/openwick-io/openwick-engine/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/openwick-io/openwick-engine?display_name=tag&sort=semver)](https://github.com/openwick-io/openwick-engine/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust 1.82+](https://img.shields.io/badge/rust-1.82%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
-[![Node 22](https://img.shields.io/badge/node-22-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org)
 
 </div>
 

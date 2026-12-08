@@ -23,6 +23,10 @@ jobs:
         run: |
           scripts/changelog-section.sh "${GITHUB_REF_NAME#v}" > release-notes.md
           test -s release-notes.md || { echo "No CHANGELOG.md section for ${GITHUB_REF_NAME#v}" >&2; exit 1; }
+          {
+            printf '\n---\n\n'
+            printf '**Full changelog:** [CHANGELOG.md](https://github.com/openwick-io/openwick-engine/blob/%s/CHANGELOG.md)%s\n' "$GITHUB_REF_NAME" ' · [Language reference](https://github.com/openwick-io/openwick-engine/blob/main/docs/LANGUAGE.md) · [Sandbox](https://github.com/openwick-io/openwick-engine/blob/main/docs/SANDBOX.md)'
+          } >> release-notes.md
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -18,7 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.1.0] - 2026-12-08
 
-First version of the engine.
+The first release of the Openwick script engine: a sandboxed Starlark dialect for indicators and strategies, with a
+backtester, a hardened worker process for native use, and a wasm build with an npm package for the browser. It is the
+engine that runs scripts inside the Openwick app and on openwick.io. Scripts get no imports, files, network or system
+access, and every run has time, memory and output limits.
 
 ### Added
 
