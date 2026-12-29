@@ -306,7 +306,7 @@ pub fn compute(sim: &SimResult, cfg: &MetricsConfig) -> Metrics {
     let fund: f64 = tr.iter().map(|t| t.funding).sum();
     let gross_total: f64 = tr.iter().map(|t| t.gross_pnl).sum();
     let gross_profit: f64 = tr.iter().map(|t| t.gross_pnl.max(0.0)).sum();
-    let share = |x: f64| (gross_profit > 0.0).then(|| x / gross_profit * 100.0);
+    let share = |x: f64| (gross_profit > 0.0).then_some(x / gross_profit * 100.0);
     let pnl_of = |side: TradeSide| {
         tr.iter()
             .filter(|t| t.side == side)
@@ -329,7 +329,7 @@ pub fn compute(sim: &SimResult, cfg: &MetricsConfig) -> Metrics {
             i => i,
         }),
         expectancy_r: o6((!rs.is_empty()).then(|| mean(&rs))),
-        win_rate_pct: o6(nonempty.then(|| wins.len() as f64 / tr.len() as f64 * 100.0)),
+        win_rate_pct: o6(nonempty.then_some(wins.len() as f64 / tr.len() as f64 * 100.0)),
         trades: n,
         avg_win_pct: r6(avg(&wins, |t| t.pnl_pct)),
         avg_loss_pct: r6(avg(&losses, |t| t.pnl_pct)),
@@ -344,7 +344,7 @@ pub fn compute(sim: &SimResult, cfg: &MetricsConfig) -> Metrics {
         max_drawdown_abs: r6(max_dd_abs),
         avg_drawdown_pct: r6(avg_dd),
         ulcer_index: r6(ulcer),
-        recovery_factor: o6((max_dd_abs > 0.0).then(|| (sim.final_equity - init) / max_dd_abs)),
+        recovery_factor: o6((max_dd_abs > 0.0).then_some((sim.final_equity - init) / max_dd_abs)),
         top_drawdowns: top
             .into_iter()
             .map(|e| DrawdownEpisode {
@@ -354,7 +354,7 @@ pub fn compute(sim: &SimResult, cfg: &MetricsConfig) -> Metrics {
             })
             .collect(),
         payoff_ratio: o6(
-            (!wins.is_empty() && !losses.is_empty()).then(|| avg_win_amt / -avg_loss_amt)
+            (!wins.is_empty() && !losses.is_empty()).then_some(avg_win_amt / -avg_loss_amt)
         ),
         expectancy: o6(nonempty.then(|| tr.iter().map(|t| t.pnl).sum::<f64>() / tr.len() as f64)),
         largest_win: r6(tr.iter().map(|t| t.pnl).fold(0.0, f64::max)),
