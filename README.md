@@ -30,8 +30,27 @@ security is the first requirement: the language has no I/O, and a Linux worker p
 - **Backtester.** Long/flat statistics with configurable fees and slippage, and an event-driven simulator with
   shorts, sizing, leverage, liquidation and funding, metrics, out-of-sample split, parameter sweep and seeded Monte
   Carlo, with a hashed run manifest.
+- **Made for AI agents, through Openwick.** Agents write, fix and backtest scripts for this engine over MCP. See
+  [Use it from an AI agent](#use-it-from-an-ai-agent).
 - **Runs in the browser.** wasm-bindgen bindings and the npm package `@openwick/engine` with TypeScript types.
 - **24 example scripts** and a three-file example project.
+
+## Use it from an AI agent
+
+The [Openwick](https://github.com/openwick-io/openwick) desktop app has an MCP server built on this engine. Claude Code,
+Codex, Cursor and other MCP clients can use the engine without any code of yours:
+
+| Tool                | What the engine does                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `script_reference`  | Gives the agent the [language reference](docs/LANGUAGE.md) and working examples            |
+| `check_script`      | Compiles and runs a script or project; errors name the file and the line                   |
+| `backtest`          | Tests on real prices with fees, slippage, shorts and leverage                              |
+| `optimize_strategy` | Tries up to 2,000 settings, then tests the best one on data the search has not seen        |
+| `luck_check`        | Repeats the search on shuffled markets, to show whether a result is probably luck          |
+
+The language suits agents well: it is small, scripts cannot reach files or the network, and the same input always gives
+the same result. The sandbox limits hold no matter who wrote the script. Setup:
+[Openwick for AI agents](https://github.com/openwick-io/openwick/blob/main/docs/MCP.md).
 
 ## Install
 
