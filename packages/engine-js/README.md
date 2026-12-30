@@ -13,4 +13,4 @@ const r = engine.runProject({ "main.star": "load('lib/a.star', 'f')\nplot('f', f
 ```
 
 See the [language reference](../../docs/LANGUAGE.md). Build with `npm run build` (needs `wasm-pack`), test with
-`npm test`. License: Apache-2.0.
+`npm test`. License: AGPL-3.0-only.

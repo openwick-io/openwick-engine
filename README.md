@@ -7,7 +7,7 @@ One Rust codebase that runs on servers inside a hardened worker process and in t
 
 [![CI](https://github.com/openwick-io/openwick-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/openwick-io/openwick-engine/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/openwick-io/openwick-engine?display_name=tag&sort=semver)](https://github.com/openwick-io/openwick-engine/releases/latest)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
 </div>
 
@@ -171,4 +171,6 @@ Report vulnerabilities privately to security@openwick.io; see [SECURITY.md](SECU
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Copyright (C) 2026 Elias Gottsbacher. Licensed under the [GNU Affero General Public License, version 3](LICENSE) only.
+
+Scripts you write are yours: running them with this engine does not put them under its license. Everything published before the change to this license stays under Apache-2.0.

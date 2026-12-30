@@ -34,4 +34,12 @@ feature `sandbox-selftest`; never enable it in a release build.
   emit signals and indicators must plot on the synthetic bars (`openwick_script::test_utils`).
 - Commit messages: imperative, with a short body explaining why.
 
-By contributing you agree that your contributions are licensed under Apache-2.0.
+By opening a pull request you agree that:
+
+- you wrote the contribution yourself, or have the right to submit it,
+- it is licensed under the [GNU AGPL, version 3 only](LICENSE),
+- Elias Gottsbacher, the owner of Openwick, may also use it and license it to others under different terms, including
+  commercial ones. This right is worldwide, free of charge, permanent and covers copyright and your patents that the
+  contribution uses.
+
+You keep the copyright to your work.

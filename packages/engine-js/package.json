@@ -2,7 +2,7 @@
   "name": "@openwick/engine",
   "version": "0.1.0",
   "description": "The Openwick script engine (Starlark strategies and indicators, sandboxed, with a backtester) compiled to WebAssembly",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
